@@ -1,27 +1,63 @@
-name: Build Simplified Chinese Cyanide 1.43 Test1 IPA
+name: Auto-Build Latest Simplified Chinese Cyanide IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '指定版本号标签（留空则全自动抓取官方最新 Release/测试版）'
+        required: false
+        default: ''
   push:
     branches: [ main ]
+  # 如果你希望以后每天北京时间早上 9 点自动检查编译一次，可以把下面两行前面的 # 删掉：
+  # schedule:
+  #   - cron: '0 1 * * *'
 
 jobs:
   build-ipa:
     runs-on: macos-26-intel
     steps:
-      - name: 1. 检出仓库并切换至官方 iOS 18 专属版 v1.43.0-test1
+      - name: 1. 检出工作流环境
         uses: actions/checkout@v4
 
-      - name: 1.5 拉取官方 v1.43.0-test1 标签源码
+      - name: 1.5 全自动抓取官方最新 Release / Pre-release 源码
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          git fetch --depth 1 https://github.com/kolbicz/Cyanide.git tag v1.43.0-test1
+          TAG=$(python3 - << 'EOF'
+          import json, os, urllib.request
+
+          manual = os.environ.get("INPUT_TAG", "").strip()
+          if manual:
+              print(manual)
+          else:
+              url = "https://api.github.com/repos/kolbicz/Cyanide/releases?per_page=15"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "Cyanide-CN-AutoBuilder"
+                  }
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  releases = json.load(resp)
+              valid = [r["tag_name"] for r in releases if not r.get("draft")]
+              if not valid:
+                  raise SystemExit("未获取到任何上游版本")
+              print(valid[0])
+          EOF
+          )
+          echo "自动锁定上游最新版本: $TAG"
+          SAFE_TAG="${TAG//\//-}"
+          echo "UPSTREAM_TAG=$SAFE_TAG" >> "$GITHUB_ENV"
+          git fetch --depth 1 https://github.com/kolbicz/Cyanide.git "tag" "$TAG"
           git checkout -f FETCH_HEAD
 
-      - name: 2. 合并 Beta 9 完整中文词库 + 专属汉化补丁 + 公告文件侦察
+      - name: 2. 合并 Beta 9+ 最新中文词库 + 补全全部截图可汉化项
         run: |
           git clone --depth 1 https://github.com/kolbicz/Cyanide-terminus.git /tmp/terminus
           python3 - << 'EOF'
-          import plistlib, re
+          import plistlib, re, glob, os
 
           def has_cjk(s):
               return isinstance(s, str) and bool(re.search(r'[\u4e00-\u9fff]', s))
@@ -34,7 +70,7 @@ jobs:
           with open(source_path, "rb") as f:
               data_2x = plistlib.load(f)
 
-          stats = {"added": 0, "en_to_zh": 0, "polished": 0, "skipped_ios27": 0, "custom": 0}
+          stats = {"added": 0, "en_to_zh": 0, "polished": 0, "skipped_ios27": 0, "custom": 0, "src_patched": 0}
 
           def merge_dicts(d1, d2):
               for k, v in d2.items():
@@ -62,8 +98,9 @@ jobs:
           if isinstance(data_1x, dict) and isinstance(data_2x, dict):
               merge_dicts(data_1x, data_2x)
 
-          # 专属定制补充：绿圈专有名词汉化 + 漏掉的 6 条副标题 + What's New 标题
+          # 全面补充截图 2-10 的可汉化词条
           custom_zh = {
+              # 软件包与设置插件名
               "SBCustomizer": "桌面布局定制 (SBCustomizer)",
               "StatBar": "状态栏温控内存 (StatBar)",
               "NSBar": "状态栏网速监控 (NSBar)",
@@ -73,12 +110,17 @@ jobs:
               "SnowBoard Lite": "图标主题引擎 (SnowBoard)",
               "LiveWP": "视频动态壁纸 (LiveWP)",
               "QuickLoader": "JS 脚本加载器 (QuickLoader)",
+              "RepoTweaks": "软件源插件管理 (RepoTweaks)",
               "MobileGestalt": "设备特征修改 (MobileGestalt)",
               "Dynamic Stage Lite": "台前调度悬浮双窗 (Beta)",
               "Axon Lite": "锁屏通知分组 (Axon)",
               "Powercuff": "温控降频省电 (Powercuff)",
               "Cylinder": "翻页 3D 特效 (Cylinder)",
+              "Circle Icons": "圆形桌面图标 (Circle Icons)",
               "Round Icons": "圆形桌面图标 (Round Icons)",
+              "Round icons on the home screen and in the Dock": "将主屏幕和程序坞图标变为圆形",
+              "Watch Pairing Override": "手表跨版本配对",
+              "Pair a newer watch or revive an older one": "配对更高系统手表或救活旧款手表",
               "SpringBoard Tools": "桌面外观美化工具",
               "Tendies Wallpapers": "Tendies 动态景深壁纸",
               "Enable or disable over-the-air system updates": "开启或关闭系统 OTA 自动更新",
@@ -88,9 +130,76 @@ jobs:
               "Hide the bottom home indicator": "隐藏屏幕底部小白条横杠",
               "Keep the lock screen awake longer": "自定义锁屏亮屏停留时长",
               "What's New in %@": "%@ 新功能",
+              "See All Changes": "查看全部更新",
+
+              # 截图 4/6 守护进程管理器
+              "AssistiveTouch": "辅助触控 (小白点)",
+              "HealthKit": "健康数据 (HealthKit)",
+              "Game Center": "游戏中心 (Game Center)",
+              "IPsec VPN": "系统内置 IPsec VPN",
+              "ADVANCED": "高级系统服务",
+              "not running": "未运行",
+              "%lu running": "%lu 个运行中",
+              "%d running": "%d 个运行中",
+              "iOS stops checking for and downloading updates. Same switch as OTA Updates.": "iOS 将停止检查并下载系统更新（与 OTA 更新开关相同）。",
+              "Stops collecting app usage statistics.": "停止收集应用使用情况统计数据。",
+              "Screen Time limits, Ask to Buy and Family Sharing requests stop working.": "屏幕使用时间限制、“购买前询问”与家人共享请求将停止工作。",
+              "Game Center sign-in, achievements and leaderboards stop working.": "Game Center 登录、成就与排行榜将停止工作。",
+              "No more Tips notifications.": "不再推送“使用技巧”提示通知。",
+              'Removes Settings suggestions such as "Finish setting up your iPhone".': "移除设置里的建议提示（如“完成您的 iPhone 设置”）。",
+              "Removes Settings suggestions such as “Finish setting up your iPhone”.": "移除设置里的建议提示（如“完成您的 iPhone 设置”）。",
+              "WAPI networks, used mainly in China, can no longer be joined.": "将无法再加入主要在中国地区使用的 WAPI 无线局域网。",
+              "The built-in IPsec (IKEv1) VPN stops working. VPN apps are not affected.": "系统内置 IPsec (IKEv1) VPN 将停止工作，第三方 VPN 应用不受影响。",
+              "The AssistiveTouch button stops working.": "辅助触控（小白点）按钮将停止工作。",
+              "Sharing your cellular connection stops working.": "个人热点共享蜂窝网络将停止工作。",
+              "Apple Watch faces no longer sync from this iPhone.": "Apple Watch 表盘将不再从此 iPhone 同步。",
+              "Apple Music / iTunes cloud library sync stops.": "Apple Music / iTunes 云端资料库同步将停止。",
+              "Hardware and performance diagnostics stop, including sysdiagnose.": "硬件与性能诊断功能将停止（包括 sysdiagnose）。",
+              "System logging and crash reports stop.": "系统日志记录与崩溃报告将停止工作。",
+              "Searching from the Home Screen and in apps stops working.": "主屏幕及应用内的聚焦搜索将停止工作。",
+              "Siri, Voice Control and dictation stop working.": "Siri、语音控制与听写功能将停止工作。",
+              "The Health app and apps that use health data stop getting updates.": "“健康”App 及调用健康数据的应用将停止获取更新。",
+              "Wallet passes and Apple Pay stop working.": "钱包凭证与 Apple Pay 将停止工作。",
+              "GPS and everything that needs your location stops working.": "GPS 及所有需要定位的功能将停止工作。",
+              "iOS stops lowering performance when the device gets warm.": "设备发热时，iOS 将不再主动降低性能（温控降频）。",
+
+              # 截图 7 SBCustomizer 界面细节
+              "Dock icons: %ld": "程序坞图标数: %ld",
+              "Dock icons: %d": "程序坞图标数: %d",
+              "Home columns: %ld": "主屏幕列数: %ld",
+              "Home columns: %d": "主屏幕列数: %d",
+              "Home rows: %ld": "主屏幕行数: %ld",
+              "Home rows: %d": "主屏幕行数: %d",
+              "First page icons: %ld": "首页图标数: %ld",
+              "First page icons: %d": "首页图标数: %d",
+              "Other page icons: %ld": "其他页图标数: %ld",
+              "Other page icons: %d": "其他页图标数: %d",
+
+              # 截图 8 NiceBar 位置网格
+              "Top Left": "左上角",
+              "Top Right": "右上角",
+              "Bottom Left": "左下角",
+              "Bottom Center": "中下方",
+              "Bottom Right": "右下角",
+              "Date / Time": "日期 / 时间",
+              "24h time": "24 小时制",
+              "Free RAM": "可用内存",
+              "Hidden": "已隐藏",
+
+              # 截图 10 手表配对界面
+              "watchOS Pairing Limit: %ld": "watchOS 配对上限: %ld",
+              "watchOS Pairing Limit: %d": "watchOS 配对上限: %d",
+              "Setup Protocol Floor: %ld": "设置协议下限: %ld",
+              "Setup Protocol Floor: %d": "设置协议下限: %d",
+              "Legacy Chip Floor: %ld": "旧款芯片下限: %ld",
+              "Legacy Chip Floor: %d": "旧款芯片下限: %d",
+              "Multi-Watch Switching: %ld": "多手表切换下限: %ld",
+              "Multi-Watch Switching: %d": "多手表切换下限: %d",
+              "Changes the watchOS pairing range saved on this iPhone.": "修改保存在本 iPhone 上的 watchOS 配对版本兼容范围。",
+              "Apple Watch Ultra 3 cannot pair on iOS versions below 26 at this time.": "目前 Apple Watch Ultra 3 暂无法在低于 iOS 26 的系统上配对。",
+              "Respring or reboot after applying before you try to pair.": "应用修改后，请先注销（Respring）或重启手机，然后再尝试配对。",
           }
 
-          # 找到真正的词条字典层写入 custom_zh
           target_dict = data_1x.get("strings", data_1x) if isinstance(data_1x, dict) else None
           if isinstance(target_dict, dict):
               for ck, cv in custom_zh.items():
@@ -100,24 +209,102 @@ jobs:
           with open(target_path, "wb") as f:
               plistlib.dump(data_1x, f, fmt=plistlib.FMT_XML, sort_keys=False)
 
-          print("1.43.0-test1 合并与专属定制统计:", stats)
+          # 安全精准替换硬编码长句子（严格跳过 Localization-* 词典文件，不影响编译和未来升级）
+          src_replacements = [
+              ('@"What\'s New in %@"', '@"%@ 新功能"'),
+              ('@"What’s New in %@"', '@"%@ 新功能"'),
+              ('@"See All Changes"', '@"查看全部更新"'),
+              ('@"Cylinder (iOS 18)"', '@"翻页 3D 特效 (iOS 18 专属)"'),
+              ("Pages turn, bend or fly apart as you swipe between them, and follow your finger both ways. All 62 of Cylinder's effects and nine more, with a preview of each, and you can combine several. Turn it on in the Installer, choose an effect in Settings > Cylinder, then run Cyanide.",
+               "在主屏幕页面间滑动时，页面会随之翻转、弯曲或散开，并跟随你的手指双向移动。收录了全部 62 种原版 Cylinder 特效及另外 9 种新特效，支持逐一预览和多种叠加组合。在软件包中启用它，前往「设置 > 翻页 3D 特效 (Cylinder)」选择效果，然后运行 Cyanide 即可。"),
+              ("Settings > About > Share Live Log sends the continuous live log (every line across runs and launches) by AirDrop, Files or any other share option.",
+               "在「设置 > 关于 > 共享实时日志」中，可通过隔空投送、文件或任意共享方式导出跨运行与跨启动的完整连续实时日志。"),
+              ("iOS stops checking for and downloading updates. Same switch as OTA Updates.",
+               "iOS 将停止检查并下载系统更新（与 OTA 更新开关相同）。"),
+              ("Stops collecting app usage statistics.",
+               "停止收集应用使用情况统计数据。"),
+              ("Screen Time limits, Ask to Buy and Family Sharing requests stop working.",
+               "屏幕使用时间限制、“购买前询问”与家人共享请求将停止工作。"),
+              ("Game Center sign-in, achievements and leaderboards stop working.",
+               "Game Center 登录、成就与排行榜将停止工作。"),
+              ("No more Tips notifications.",
+               "不再推送“使用技巧”提示通知。"),
+              ('Removes Settings suggestions such as \\"Finish setting up your iPhone\\".',
+               "移除设置里的建议提示（如“完成您的 iPhone 设置”）。"),
+              ("Removes Settings suggestions such as “Finish setting up your iPhone”.",
+               "移除设置里的建议提示（如“完成您的 iPhone 设置”）。"),
+              ("WAPI networks, used mainly in China, can no longer be joined.",
+               "将无法再加入主要在中国地区使用的 WAPI 无线局域网。"),
+              ("The built-in IPsec (IKEv1) VPN stops working. VPN apps are not affected.",
+               "系统内置 IPsec (IKEv1) VPN 将停止工作，第三方 VPN 应用不受影响。"),
+              ("The AssistiveTouch button stops working.",
+               "辅助触控（小白点）按钮将停止工作。"),
+              ("Sharing your cellular connection stops working.",
+               "个人热点共享蜂窝网络将停止工作。"),
+              ("Apple Watch faces no longer sync from this iPhone.",
+               "Apple Watch 表盘将不再从此 iPhone 同步。"),
+              ("Apple Music / iTunes cloud library sync stops.",
+               "Apple Music / iTunes 云端资料库同步将停止。"),
+              ("Hardware and performance diagnostics stop, including sysdiagnose.",
+               "硬件与性能诊断功能将停止（包括 sysdiagnose）。"),
+              ("System logging and crash reports stop.",
+               "系统日志记录与崩溃报告将停止工作。"),
+              ("Searching from the Home Screen and in apps stops working.",
+               "主屏幕及应用内的聚焦搜索将停止工作。"),
+              ("Siri, Voice Control and dictation stop working.",
+               "Siri、语音控制与听写功能将停止工作。"),
+              ("The Health app and apps that use health data stop getting updates.",
+               "“健康”App 及调用健康数据的应用将停止获取更新。"),
+              ("Wallet passes and Apple Pay stop working.",
+               "钱包凭证与 Apple Pay 将停止工作。"),
+              ("GPS and everything that needs your location stops working.",
+               "GPS 及所有需要定位的功能将停止工作。"),
+              ("iOS stops lowering performance when the device gets warm.",
+               "设备发热时，iOS 将不再主动降低性能（温控降频）。"),
+              ("Changes the watchOS pairing range saved on this iPhone.",
+               "修改保存在本 iPhone 上的 watchOS 配对版本兼容范围。"),
+              ("Apple Watch Ultra 3 cannot pair on iOS versions below 26 at this time.",
+               "目前 Apple Watch Ultra 3 暂无法在低于 iOS 26 的系统上配对。"),
+              ("Respring or reboot after applying before you try to pair.",
+               "应用修改后，请先注销（Respring）或重启手机，然后再尝试配对。"),
+          ]
+
+          for path in glob.glob("Cyanide/**/*", recursive=True):
+              if not os.path.isfile(path):
+                  continue
+              if "Localization-" in os.path.basename(path):
+                  continue
+              if not path.endswith((".m", ".h", ".plist", ".md")):
+                  continue
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      content = f.read()
+              except UnicodeDecodeError:
+                  continue
+
+              new_content = content
+              for old_s, new_s in src_replacements:
+                  if old_s in new_content:
+                      new_content = new_content.replace(old_s, new_s)
+                      stats["src_patched"] += 1
+
+              if new_content != content:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(new_content)
+
+          print("最终合并与补丁统计:", stats)
           EOF
 
-          echo "=== 侦察 What's New 公告与绿圈插件标题在源码里的位置 ==="
-          grep -rn '"What'\''s New' Cyanide/ | head -n 5 || true
-          grep -rn 'Running your automation\|Cylinder Effects' Cyanide/ *RELEASE_NOTES* 2>/dev/null | head -n 10 || true
-          grep -rn '"SBCustomizer"\|"MobileGestalt"' Cyanide/ | head -n 10 || true
-
-      - name: 3. 确认 Xcode 版本并编译无签名 1.43.0-test1 IPA
+      - name: 3. 确认 Xcode 版本并编译无签名 IPA
         run: |
           xcodebuild -version
           chmod +x build.sh scripts/*.sh
           ./build.sh
           ls -lh build/
 
-      - name: 4. 上传编译好的 1.43.0-test1 定制汉化版 IPA
+      - name: 4. 上传带版本号的定制汉化 IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Cyanide-1.43.0-test1-CN-unsigned
+          name: Cyanide-${{ env.UPSTREAM_TAG }}-CN-Auto
           path: build/*.ipa
           retention-days: 30
