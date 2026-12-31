@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-15 # 搭载 Xcode 16+，支持 Xcode 同步文件夹与最新 iOS SDK
+    runs-on: macos-26-intel # 搭载 Xcode 16+，支持 Xcode 同步文件夹与最新 iOS SDK
     steps:
       - name: 1. 检出 Cyanide 1.x 主仓库代码
         uses: actions/checkout@v4
