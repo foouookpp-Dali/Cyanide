@@ -1,0 +1,67 @@
+name: Build Simplified Chinese Cyanide 1.42 IPA
+
+on:
+  workflow_dispatch: # 支持在网页上随时手动点击运行
+  push:
+    branches: [ main ]
+
+jobs:
+  build-ipa:
+    runs-on: macos-15 # 搭载 Xcode 16+，支持 Xcode 同步文件夹与最新 iOS SDK
+    steps:
+      - name: 1. 检出 Cyanide 1.x 主仓库代码
+        uses: actions/checkout@v4
+
+      - name: 2. 拉取 Cyanide-terminus (2.0 Beta 8) 完整简体中文词库并安全合并
+        run: |
+          git clone --depth 1 https://github.com/kolbicz/Cyanide-terminus.git /tmp/terminus
+          python3 - << 'EOF'
+          import glob, plistlib, os
+
+          # 1.x 原版中文翻译文件
+          src_1x_list = sorted(glob.glob("Cyanide/Localization-*zh*.plist"))
+          # 2.0 最新完整汉化翻译文件
+          src_2x_list = sorted(glob.glob("/tmp/terminus/Cyanide/Localization-*zh*.plist"))
+
+          print("1.x Chinese plists:", src_1x_list)
+          print("2.0 Chinese plists:", src_2x_list)
+
+          if not src_1x_list or not src_2x_list:
+              raise SystemExit("未找到中文本地化 plist 文件，请检查文件名格式")
+
+          target_path = src_1x_list[0]
+          with open(target_path, "rb") as f:
+              data_1x = plistlib.load(f)
+
+          # 合并 2.0 里所有中文字典文件
+          merged_count = 0
+          for p2 in src_2x_list:
+              with open(p2, "rb") as f:
+                  data_2x = plistlib.load(f)
+              if isinstance(data_1x, dict) and isinstance(data_2x, dict):
+                  for k, v in data_2x.items():
+                      # 只有当 1.x 里缺少这个词条，或者 1.x 词条还是原英文/空字符串时，才用 2.0 的中文补全
+                      old_v = data_1x.get(k)
+                      if (k not in data_1x) or (not old_v) or (old_v == k and v != k):
+                          data_1x[k] = v
+                          merged_count += 1
+
+          with open(target_path, "wb") as f:
+              plistlib.dump(data_1x, f, fmt=plistlib.FMT_XML, sort_keys=False)
+
+          print(f"成功将 {merged_count} 条新简体中文翻译合并进 {target_path}！")
+          EOF
+
+      - name: 3. 确认 Xcode 版本并执行无签名 IPA 编译
+        run: |
+          xcodebuild -version
+          chmod +x build.sh scripts/*.sh
+          ./build.sh
+          ls -lh build/
+
+      - name: 4. 上传编译好的汉化版 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cyanide-1.42-CN-unsigned
+          path: build/*.ipa
+          retention-days: 30
