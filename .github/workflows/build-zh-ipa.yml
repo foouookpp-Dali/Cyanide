@@ -12,21 +12,14 @@ jobs:
       - name: 1. 检出 Cyanide 1.x 主仓库代码
         uses: actions/checkout@v4
 
-      - name: 2. 拉取 Cyanide-terminus 最新中文词库并智能合并
+      - name: 2. 拉取 2.0 最新全汉化词库 + 润色升级 + 源码结构侦察
         run: |
           git clone --depth 1 https://github.com/kolbicz/Cyanide-terminus.git /tmp/terminus
           python3 - << 'EOF'
-          import glob, plistlib, re
+          import plistlib, re, glob
 
           def has_cjk(s):
               return isinstance(s, str) and bool(re.search(r'[\u4e00-\u9fff]', s))
-
-          print("=== 1.x 本地化文件 ===")
-          for p in sorted(glob.glob("Cyanide*/**/*zh*", recursive=True) + glob.glob("Cyanide*/**/*.xcstrings", recursive=True)):
-              print(" ", p)
-          print("=== 2.0 本地化文件 ===")
-          for p in sorted(glob.glob("/tmp/terminus/Cyanide*/**/*zh*", recursive=True) + glob.glob("/tmp/terminus/Cyanide*/**/*.xcstrings", recursive=True)):
-              print(" ", p)
 
           target_path = "Cyanide/Localization-zh-Hans.plist"
           source_path = "/tmp/terminus/Cyanide/Localization-zh-Hans.plist"
@@ -36,15 +29,7 @@ jobs:
           with open(source_path, "rb") as f:
               data_2x = plistlib.load(f)
 
-          print(f"1.x type={type(data_1x).__name__}, len={len(data_1x)}")
-          print(f"2.0 type={type(data_2x).__name__}, len={len(data_2x)}")
-          if isinstance(data_1x, dict):
-              print("1.x sample:", list(data_1x.items())[:3])
-          if isinstance(data_2x, dict):
-              print("2.0 sample:", list(data_2x.items())[:3])
-
-          stats = {"added": 0, "en_to_zh": 0, "both_cjk_diff": 0}
-          diff_samples = []
+          stats = {"added": 0, "en_to_zh": 0, "polished": 0, "skipped_ios27": 0}
 
           def merge_dicts(d1, d2):
               for k, v in d2.items():
@@ -62,9 +47,13 @@ jobs:
                           d1[k] = v
                           stats["en_to_zh"] += 1
                       elif old_v != v and has_cjk(v):
-                          stats["both_cjk_diff"] += 1
-                          if len(diff_samples) < 5:
-                              diff_samples.append((k, old_v, v))
+                          # 防串台：不让包含 iOS 27 / Terminus 专有措辞覆盖 1.42 文案
+                          is_27_specific = ("iOS 27" in v or "Terminus" in v) and ("iOS 27" not in old_v and "Terminus" not in old_v)
+                          if is_27_specific:
+                              stats["skipped_ios27"] += 1
+                          else:
+                              d1[k] = v
+                              stats["polished"] += 1
 
           if isinstance(data_1x, dict) and isinstance(data_2x, dict):
               merge_dicts(data_1x, data_2x)
@@ -72,10 +61,14 @@ jobs:
           with open(target_path, "wb") as f:
               plistlib.dump(data_1x, f, fmt=plistlib.FMT_XML, sort_keys=False)
 
-          print("合并统计:", stats)
-          if diff_samples:
-              print("双方都有中文但措辞不同的样例(前5条):", diff_samples)
+          print("合并与润色统计:", stats)
           EOF
+
+          echo "=== 侦察多语言函数写法 (用于后续精准补翻硬编码) ==="
+          grep -rn '"Invalid request\."' Cyanide/ | head -n 5 || true
+          grep -rn '"Invalid request\."' /tmp/terminus/Cyanide/ | head -n 5 || true
+          echo "=== 侦察更新日志与控制中心翻译文件 ==="
+          ls -la *RELEASE_NOTES* Cyanide/*Changelog* Cyanide/*Localization* CyanideControls/*.xcstrings 2>/dev/null || true
 
       - name: 3. 确认 Xcode 版本并执行无签名 IPA 编译
         run: |
@@ -84,9 +77,9 @@ jobs:
           ./build.sh
           ls -lh build/
 
-      - name: 4. 上传编译好的汉化版 IPA
+      - name: 4. 上传编译好的全润色汉化版 IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Cyanide-1.42-CN-unsigned
+          name: Cyanide-1.42-CN-Pro-unsigned
           path: build/*.ipa
           retention-days: 30
