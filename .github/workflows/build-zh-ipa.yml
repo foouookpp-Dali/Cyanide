@@ -25,33 +25,62 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           TAG=$(python3 - << 'EOF'
-          import json, os, urllib.request
+          import json, os, subprocess, urllib.request
 
           manual = os.environ.get("INPUT_TAG", "").strip()
+
+          # 1. 拉取上游仓库所有真实存在的 tags，彻底杜绝找不到 ref
+          ls_out = subprocess.check_output(
+              ["git", "ls-remote", "--tags", "--refs", "https://github.com/kolbicz/Cyanide.git"],
+              text=True
+          )
+          real_tags = set()
+          for line in ls_out.splitlines():
+              if "\trefs/tags/" in line:
+                  real_tags.add(line.split("\trefs/tags/", 1)[1].strip())
+
+          # 2. 拉取 Releases（按最新时间排序，含 Pre-release）
+          url = "https://api.github.com/repos/kolbicz/Cyanide/releases?per_page=20"
+          req = urllib.request.Request(
+              url,
+              headers={"Accept": "application/vnd.github+json", "User-Agent": "Cyanide-CN-AutoBuilder"}
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              releases = json.load(resp)
+
+          release_tags = [r["tag_name"] for r in releases if not r.get("draft") and r.get("tag_name") in real_tags]
+
+          chosen = ""
           if manual:
-              print(manual)
+              if manual in real_tags:
+                  chosen = manual
+              elif f"v{manual}" in real_tags:
+                  chosen = f"v{manual}"
+              else:
+                  # 智能模糊匹配（例如手动填了 1.43.0，自动匹配最新的 v1.43.0-test*）
+                  for rt in release_tags:
+                      if rt.lstrip("v").startswith(manual.lstrip("v")):
+                          chosen = rt
+                          break
+                  if not chosen:
+                      matches = sorted([t for t in real_tags if t.lstrip("v").startswith(manual.lstrip("v"))])
+                      if matches:
+                          chosen = matches[-1]
           else:
-              url = "https://api.github.com/repos/kolbicz/Cyanide/releases?per_page=15"
-              req = urllib.request.Request(
-                  url,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "User-Agent": "Cyanide-CN-AutoBuilder"
-                  }
-              )
-              with urllib.request.urlopen(req, timeout=20) as resp:
-                  releases = json.load(resp)
-              valid = [r["tag_name"] for r in releases if not r.get("draft")]
-              if not valid:
-                  raise SystemExit("未获取到任何上游版本")
-              print(valid[0])
+              if release_tags:
+                  chosen = release_tags[0]
+
+          if not chosen:
+              raise SystemExit(f"未匹配到真实版本标签。输入='{manual}'，可用最新版本: {release_tags[:5]}")
+
+          print(chosen)
           EOF
           )
-          echo "自动锁定上游最新版本: $TAG"
+          echo "自动锁定上游真实标签: $TAG"
           SAFE_TAG="${TAG//\//-}"
           echo "UPSTREAM_TAG=$SAFE_TAG" >> "$GITHUB_ENV"
-          git fetch --depth 1 https://github.com/kolbicz/Cyanide.git "tag" "$TAG"
-          git checkout -f FETCH_HEAD
+          git fetch --depth 1 https://github.com/kolbicz/Cyanide.git "refs/tags/${TAG}:refs/tags/${TAG}"
+          git checkout -f "refs/tags/${TAG}"
 
       - name: 2. 合并 Beta 9+ 最新中文词库 + 补全全部截图可汉化项
         run: |
