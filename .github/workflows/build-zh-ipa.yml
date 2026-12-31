@@ -1,4 +1,4 @@
-name: Build Simplified Chinese Cyanide 1.42 IPA
+name: Build Simplified Chinese Cyanide 1.43 Test1 IPA
 
 on:
   workflow_dispatch:
@@ -9,14 +9,19 @@ jobs:
   build-ipa:
     runs-on: macos-26-intel
     steps:
-      - name: 1. 检出 Cyanide 1.x 主仓库代码
+      - name: 1. 检出仓库并切换至官方 iOS 18 专属版 v1.43.0-test1
         uses: actions/checkout@v4
 
-      - name: 2. 拉取 2.0 最新全汉化词库 + 润色升级 + 源码结构侦察
+      - name: 1.5 拉取官方 v1.43.0-test1 标签源码
+        run: |
+          git fetch --depth 1 https://github.com/kolbicz/Cyanide.git tag v1.43.0-test1
+          git checkout -f FETCH_HEAD
+
+      - name: 2. 合并 Beta 9 完整中文词库 + 专属汉化补丁 + 公告文件侦察
         run: |
           git clone --depth 1 https://github.com/kolbicz/Cyanide-terminus.git /tmp/terminus
           python3 - << 'EOF'
-          import plistlib, re, glob
+          import plistlib, re
 
           def has_cjk(s):
               return isinstance(s, str) and bool(re.search(r'[\u4e00-\u9fff]', s))
@@ -29,7 +34,7 @@ jobs:
           with open(source_path, "rb") as f:
               data_2x = plistlib.load(f)
 
-          stats = {"added": 0, "en_to_zh": 0, "polished": 0, "skipped_ios27": 0}
+          stats = {"added": 0, "en_to_zh": 0, "polished": 0, "skipped_ios27": 0, "custom": 0}
 
           def merge_dicts(d1, d2):
               for k, v in d2.items():
@@ -47,7 +52,6 @@ jobs:
                           d1[k] = v
                           stats["en_to_zh"] += 1
                       elif old_v != v and has_cjk(v):
-                          # 防串台：不让包含 iOS 27 / Terminus 专有措辞覆盖 1.42 文案
                           is_27_specific = ("iOS 27" in v or "Terminus" in v) and ("iOS 27" not in old_v and "Terminus" not in old_v)
                           if is_27_specific:
                               stats["skipped_ios27"] += 1
@@ -58,28 +62,62 @@ jobs:
           if isinstance(data_1x, dict) and isinstance(data_2x, dict):
               merge_dicts(data_1x, data_2x)
 
+          # 专属定制补充：绿圈专有名词汉化 + 漏掉的 6 条副标题 + What's New 标题
+          custom_zh = {
+              "SBCustomizer": "桌面布局定制 (SBCustomizer)",
+              "StatBar": "状态栏温控内存 (StatBar)",
+              "NSBar": "状态栏网速监控 (NSBar)",
+              "NiceBar Lite": "状态栏标签美化 (NiceBar)",
+              "FastLockX Lite": "面容解锁增强 (FastLockX)",
+              "Gravity Lite": "桌面图标重力 (Gravity)",
+              "SnowBoard Lite": "图标主题引擎 (SnowBoard)",
+              "LiveWP": "视频动态壁纸 (LiveWP)",
+              "QuickLoader": "JS 脚本加载器 (QuickLoader)",
+              "MobileGestalt": "设备特征修改 (MobileGestalt)",
+              "Dynamic Stage Lite": "台前调度悬浮双窗 (Beta)",
+              "Axon Lite": "锁屏通知分组 (Axon)",
+              "Powercuff": "温控降频省电 (Powercuff)",
+              "Cylinder": "翻页 3D 特效 (Cylinder)",
+              "Round Icons": "圆形桌面图标 (Round Icons)",
+              "SpringBoard Tools": "桌面外观美化工具",
+              "Tendies Wallpapers": "Tendies 动态景深壁纸",
+              "Enable or disable over-the-air system updates": "开启或关闭系统 OTA 自动更新",
+              "Custom Lock Screen passcode artwork": "自定义锁屏密码按键图标",
+              'Hide "Running your automation"': "隐藏“正在运行您的自动化”横幅",
+              "Silence disclosure start/stop sounds": "静音通话录音开始与结束提示音",
+              "Hide the bottom home indicator": "隐藏屏幕底部小白条横杠",
+              "Keep the lock screen awake longer": "自定义锁屏亮屏停留时长",
+              "What's New in %@": "%@ 新功能",
+          }
+
+          # 找到真正的词条字典层写入 custom_zh
+          target_dict = data_1x.get("strings", data_1x) if isinstance(data_1x, dict) else None
+          if isinstance(target_dict, dict):
+              for ck, cv in custom_zh.items():
+                  target_dict[ck] = cv
+                  stats["custom"] += 1
+
           with open(target_path, "wb") as f:
               plistlib.dump(data_1x, f, fmt=plistlib.FMT_XML, sort_keys=False)
 
-          print("合并与润色统计:", stats)
+          print("1.43.0-test1 合并与专属定制统计:", stats)
           EOF
 
-          echo "=== 侦察多语言函数写法 (用于后续精准补翻硬编码) ==="
-          grep -rn '"Invalid request\."' Cyanide/ | head -n 5 || true
-          grep -rn '"Invalid request\."' /tmp/terminus/Cyanide/ | head -n 5 || true
-          echo "=== 侦察更新日志与控制中心翻译文件 ==="
-          ls -la *RELEASE_NOTES* Cyanide/*Changelog* Cyanide/*Localization* CyanideControls/*.xcstrings 2>/dev/null || true
+          echo "=== 侦察 What's New 公告与绿圈插件标题在源码里的位置 ==="
+          grep -rn '"What'\''s New' Cyanide/ | head -n 5 || true
+          grep -rn 'Running your automation\|Cylinder Effects' Cyanide/ *RELEASE_NOTES* 2>/dev/null | head -n 10 || true
+          grep -rn '"SBCustomizer"\|"MobileGestalt"' Cyanide/ | head -n 10 || true
 
-      - name: 3. 确认 Xcode 版本并执行无签名 IPA 编译
+      - name: 3. 确认 Xcode 版本并编译无签名 1.43.0-test1 IPA
         run: |
           xcodebuild -version
           chmod +x build.sh scripts/*.sh
           ./build.sh
           ls -lh build/
 
-      - name: 4. 上传编译好的全润色汉化版 IPA
+      - name: 4. 上传编译好的 1.43.0-test1 定制汉化版 IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Cyanide-1.42-CN-Pro-unsigned
+          name: Cyanide-1.43.0-test1-CN-unsigned
           path: build/*.ipa
           retention-days: 30
