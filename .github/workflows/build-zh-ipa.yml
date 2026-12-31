@@ -1,55 +1,80 @@
 name: Build Simplified Chinese Cyanide 1.42 IPA
 
 on:
-  workflow_dispatch: # 支持在网页上随时手动点击运行
+  workflow_dispatch:
   push:
     branches: [ main ]
 
 jobs:
   build-ipa:
-    runs-on: macos-26-intel # 搭载 Xcode 16+，支持 Xcode 同步文件夹与最新 iOS SDK
+    runs-on: macos-26-intel
     steps:
       - name: 1. 检出 Cyanide 1.x 主仓库代码
         uses: actions/checkout@v4
 
-      - name: 2. 拉取 Cyanide-terminus (2.0 Beta 8) 完整简体中文词库并安全合并
+      - name: 2. 拉取 Cyanide-terminus 最新中文词库并智能合并
         run: |
           git clone --depth 1 https://github.com/kolbicz/Cyanide-terminus.git /tmp/terminus
           python3 - << 'EOF'
-          import glob, plistlib, os
+          import glob, plistlib, re
 
-          # 1.x 原版中文翻译文件
-          src_1x_list = sorted(glob.glob("Cyanide/Localization-*zh*.plist"))
-          # 2.0 最新完整汉化翻译文件
-          src_2x_list = sorted(glob.glob("/tmp/terminus/Cyanide/Localization-*zh*.plist"))
+          def has_cjk(s):
+              return isinstance(s, str) and bool(re.search(r'[\u4e00-\u9fff]', s))
 
-          print("1.x Chinese plists:", src_1x_list)
-          print("2.0 Chinese plists:", src_2x_list)
+          print("=== 1.x 本地化文件 ===")
+          for p in sorted(glob.glob("Cyanide*/**/*zh*", recursive=True) + glob.glob("Cyanide*/**/*.xcstrings", recursive=True)):
+              print(" ", p)
+          print("=== 2.0 本地化文件 ===")
+          for p in sorted(glob.glob("/tmp/terminus/Cyanide*/**/*zh*", recursive=True) + glob.glob("/tmp/terminus/Cyanide*/**/*.xcstrings", recursive=True)):
+              print(" ", p)
 
-          if not src_1x_list or not src_2x_list:
-              raise SystemExit("未找到中文本地化 plist 文件，请检查文件名格式")
+          target_path = "Cyanide/Localization-zh-Hans.plist"
+          source_path = "/tmp/terminus/Cyanide/Localization-zh-Hans.plist"
 
-          target_path = src_1x_list[0]
           with open(target_path, "rb") as f:
               data_1x = plistlib.load(f)
+          with open(source_path, "rb") as f:
+              data_2x = plistlib.load(f)
 
-          # 合并 2.0 里所有中文字典文件
-          merged_count = 0
-          for p2 in src_2x_list:
-              with open(p2, "rb") as f:
-                  data_2x = plistlib.load(f)
-              if isinstance(data_1x, dict) and isinstance(data_2x, dict):
-                  for k, v in data_2x.items():
-                      # 只有当 1.x 里缺少这个词条，或者 1.x 词条还是原英文/空字符串时，才用 2.0 的中文补全
-                      old_v = data_1x.get(k)
-                      if (k not in data_1x) or (not old_v) or (old_v == k and v != k):
-                          data_1x[k] = v
-                          merged_count += 1
+          print(f"1.x type={type(data_1x).__name__}, len={len(data_1x)}")
+          print(f"2.0 type={type(data_2x).__name__}, len={len(data_2x)}")
+          if isinstance(data_1x, dict):
+              print("1.x sample:", list(data_1x.items())[:3])
+          if isinstance(data_2x, dict):
+              print("2.0 sample:", list(data_2x.items())[:3])
+
+          stats = {"added": 0, "en_to_zh": 0, "both_cjk_diff": 0}
+          diff_samples = []
+
+          def merge_dicts(d1, d2):
+              for k, v in d2.items():
+                  if k not in d1:
+                      d1[k] = v
+                      stats["added"] += 1
+                  elif isinstance(d1[k], dict) and isinstance(v, dict):
+                      merge_dicts(d1[k], v)
+                  elif isinstance(d1[k], str) and isinstance(v, str):
+                      old_v = d1[k]
+                      if (not old_v.strip()) and v.strip():
+                          d1[k] = v
+                          stats["en_to_zh"] += 1
+                      elif (not has_cjk(old_v)) and has_cjk(v):
+                          d1[k] = v
+                          stats["en_to_zh"] += 1
+                      elif old_v != v and has_cjk(v):
+                          stats["both_cjk_diff"] += 1
+                          if len(diff_samples) < 5:
+                              diff_samples.append((k, old_v, v))
+
+          if isinstance(data_1x, dict) and isinstance(data_2x, dict):
+              merge_dicts(data_1x, data_2x)
 
           with open(target_path, "wb") as f:
               plistlib.dump(data_1x, f, fmt=plistlib.FMT_XML, sort_keys=False)
 
-          print(f"成功将 {merged_count} 条新简体中文翻译合并进 {target_path}！")
+          print("合并统计:", stats)
+          if diff_samples:
+              print("双方都有中文但措辞不同的样例(前5条):", diff_samples)
           EOF
 
       - name: 3. 确认 Xcode 版本并执行无签名 IPA 编译
